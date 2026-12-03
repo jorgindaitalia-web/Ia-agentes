@@ -1,4 +1,5 @@
 import os
+import re
 import base64
 import socket
 from datetime import datetime, timezone, timedelta
@@ -54,7 +55,7 @@ PAGINA = (
     '#v.off{background:#475569}'
     '#l{background:#334155;color:#e2e8f0}'
     '#c{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}'
-    '.m{max-width:85%;padding:12px;border-radius:16px;font-size:15px;line-height:1.4;word-wrap:break-word}'
+    '.m{max-width:85%;padding:12px;border-radius:16px;font-size:15px;line-height:1.4;word-wrap:break-word;white-space:pre-line}'
     '.u{background:#0284c7;color:#fff;align-self:flex-end}'
     '.b{background:#1e293b;color:#f1f5f9;align-self:flex-start}'
     '.m img{max-width:100%;border-radius:10px;margin-top:8px;display:block}'
@@ -67,7 +68,7 @@ PAGINA = (
     '#e{background:#10b981;color:#fff}'
     '</style></head><body>'
     '<header><h1>Agentes IA</h1><div class="hb"><button id="l">Limpar</button><button id="v">Voz: ON</button></div></header>'
-    '<div id="c"><div class="m b">Ola! Pode digitar, tocar no microfone para falar, tirar foto ou pedir uma imagem.</div></div>'
+    '<div id="c"><div class="m b">Ola! Pode digitar, falar, tirar foto ou pedir imagens reais e criadas.</div></div>'
     '<footer><input type="file" id="f" accept="image/*" hidden/>'
     '<button class="i" id="bf">📷</button>'
     '<input type="text" id="t" placeholder="Escreva ou fale..."/>'
@@ -95,7 +96,9 @@ PAGINA = (
     'bf.classList.add("ok");t.placeholder="Foto pronta! Digite ou envie"};'
     'function toc(b){if(!b)return;if(aa)aa.pause();aa=new Audio(b);aa.play().catch(()=>{})}'
     'function add(tx,tp,im=null,au=null){const d=document.createElement("div");d.className="m "+tp;d.textContent=tx;'
-    'if(im){const i=document.createElement("img");i.src=im;d.appendChild(i)}'
+    'if(Array.isArray(im)&&im.length>0){const i=document.createElement("img");let x=0;i.src=im[0];'
+    'i.onerror=()=>{x++;if(x<im.length)i.src=im[x];else i.remove()};d.appendChild(i)}'
+    'else if(typeof im==="string"&&im){const i=document.createElement("img");i.src=im;d.appendChild(i)}'
     'if(au){const b=document.createElement("button");b.className="o";b.textContent="Ouvir";b.onclick=()=>toc(au);'
     'd.appendChild(document.createElement("br"));d.appendChild(b);if(va)toc(au)}'
     'c.appendChild(d);c.scrollTop=c.scrollHeight;return d}'
@@ -128,6 +131,13 @@ class Mensagem(BaseModel):
     imagem_base64: Optional[str] = None
     historico: Optional[List[ItemHistorico]] = []
 
+def limpar_texto(texto: str) -> str:
+    texto = re.sub(r'【[^】]*】', '', texto)
+    texto = re.sub(r'\[\d+\]', '', texto)
+    texto = texto.replace('**', '').replace('__', '').replace('###', '').replace('##', '').replace('`', '')
+    texto = re.sub(r'\n{3,}', '\n\n', texto)
+    return texto.strip()
+
 async def gerar_voz_mp3(texto: str) -> str:
     comunicador = edge_tts.Communicate(texto, "pt-BR-AntonioNeural")
     bytes_audio = b""
@@ -136,6 +146,26 @@ async def gerar_voz_mp3(texto: str) -> str:
             bytes_audio += pedaco["data"]
     audio_b64 = base64.b64encode(bytes_audio).decode("utf-8")
     return f"data:audio/mp3;base64,{audio_b64}"
+
+async def buscar_imagens_web(termo: str) -> List[str]:
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        }
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get("https://bing.com", params={"q": termo, "form": "HDRSC2"}, headers=headers)
+            urls = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', resp.text)
+            if not urls:
+                urls = re.findall(r'"murl":"(https?://[^"]+?)"', resp.text)
+            validas = []
+            for u in urls:
+                if not u.lower().endswith(".svg") and u not in validas:
+                    validas.append(u)
+                if len(validas) >= 4:
+                    break
+            return validas
+    except Exception:
+        return []
 
 async def gerar_imagem_segura(prompt_en: str):
     acc_id = os.environ.get("CF_ACCOUNT_ID")
@@ -148,126 +178,3 @@ async def gerar_imagem_segura(prompt_en: str):
         headers = {"Authorization": f"Bearer {token.strip()}"}
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(url, headers=headers, json={"prompt": prompt_en})
-            dados = resp.json()
-            if dados.get("success") and dados.get("result", {}).get("image"):
-                b64 = dados["result"]["image"]
-                return f"data:image/jpeg;base64,{b64}", None
-            return None, f"Aviso Cloudflare: {str(dados.get('errors'))[:120]}"
-    except Exception as e:
-        return None, f"Erro Cloudflare: {str(e)[:120]}"
-
-@app.get("/", response_class=HTMLResponse)
-def abrir_app():
-    return PAGINA
-
-@app.get("/icon.png")
-def icone_png():
-    return FileResponse("file_00000000ceec820eaa300b53a0278936.png", media_type="image/png")
-
-@app.get("/manifest.json")
-def manifesto_pwa():
-    return JSONResponse({
-        "name": "Agentes IA",
-        "short_name": "Agentes IA",
-        "id": "/",
-        "start_url": "/",
-        "display": "standalone",
-        "background_color": "#0b111a",
-        "theme_color": "#0b111a",
-        "icons": [
-            {
-                "src": "/icon.png",
-                "sizes": "512x512",
-                "type": "image/png",
-                "purpose": "any"
-            }
-        ]
-    })
-
-@app.get("/sw.js")
-def service_worker():
-    return Response(
-        content="self.addEventListener('fetch', e => e.respondWith(fetch(e.request)));",
-        media_type="application/javascript"
-    )
-
-@app.post("/transcrever")
-async def transcrever_audio(audio: UploadFile = File(...)):
-    try:
-        conteudo = await audio.read()
-        transcricao = cliente_groq.audio.transcriptions.create(
-            file=(audio.filename or "voz.webm", conteudo),
-            model="whisper-large-v3-turbo",
-            language="pt"
-        )
-        return {"texto": transcricao.text}
-    except Exception as erro:
-        return {"texto": "", "erro": str(erro)}
-
-@app.post("/chat")
-async def conversar(dados: Mensagem):
-    try:
-        fuso_br = timezone(timedelta(hours=-3))
-        data_atual = datetime.now(fuso_br).strftime("%d/%m/%Y %H:%M")
-
-        mensagens_api = [
-            {
-                "role": "system",
-                "content": (
-                    f"Voce e um assistente pessoal rapido, inteligente e direto. Hoje e {data_atual} (horario de Brasilia). "
-                    "Mantenha o contexto das mensagens anteriores da conversa. "
-                    "Se o usuario pedir para criar, gerar, desenhar ou mostrar uma imagem/foto/desenho, "
-                    "NAO explique como desenhar. Responda APENAS com o prefixo 'IMG:' seguido da descricao visual detalhada em ingles (ex: IMG: a futuristic car with wings flying in the sky). "
-                    "Para qualquer outra pergunta ou analise de foto, responda em portugues de forma natural, clara e sem asteriscos."
-                )
-            }
-        ]
-
-        if dados.historico:
-            for item in dados.historico:
-                if item.role in ("user", "assistant") and item.content:
-                    mensagens_api.append({"role": item.role, "content": item.content})
-
-        if dados.imagem_base64:
-            mensagens_api.append({
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": dados.texto or "Descreva e analise esta imagem em detalhes em portugues."},
-                    {"type": "image_url", "image_url": {"url": dados.imagem_base64}}
-                ]
-            })
-            resposta = cliente_groq.chat.completions.create(
-                model="qwen/qwen3.8-27b",
-                messages=mensagens_api,
-                temperature=0.5
-            )
-            texto_final = next(iter(resposta.choices)).message.content.strip()
-            audio_mp3 = await gerar_voz_mp3(texto_final)
-            return {"resposta": texto_final, "imagem_gerada": None, "audio_mp3": audio_mp3}
-
-        mensagens_api.append({"role": "user", "content": dados.texto})
-
-        resposta = cliente_groq.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=mensagens_api,
-            tools=[{"type": "browser_search"}],
-            temperature=0.6
-        )
-        texto_final = next(iter(resposta.choices)).message.content.strip()
-
-        if texto_final.startswith("IMG:"):
-            prompt_en = texto_final[4:].strip()
-            img_pronta, motivo_erro = await gerar_imagem_segura(prompt_en)
-            if img_pronta:
-                msg_resposta = "Aqui esta a imagem que voce pediu."
-                audio_mp3 = await gerar_voz_mp3(msg_resposta)
-                return {"resposta": msg_resposta, "imagem_gerada": img_pronta, "audio_mp3": audio_mp3}
-            else:
-                audio_mp3 = await gerar_voz_mp3(motivo_erro)
-                return {"resposta": motivo_erro, "imagem_gerada": None, "audio_mp3": audio_mp3}
-
-        audio_mp3 = await gerar_voz_mp3(texto_final)
-        return {"resposta": texto_final, "imagem_gerada": None, "audio_mp3": audio_mp3}
-
-    except Exception as erro:
-        return {"resposta": f"Erro no servidor: {str(erro)[:120]}", "imagem_gerada": None, "audio_mp3": None}
