@@ -161,34 +161,56 @@ def limpar_texto(texto: str) -> str:
     texto = re.sub(r'\n{3,}', '\n\n', texto)
     return texto.strip()
 
-async def gerar_voz_mp3(texto: str) -> str:
-    comunicador = edge_tts.Communicate(texto, "pt-BR-AntonioNeural")
-    bytes_audio = b""
-    async for pedaco in comunicador.stream():
-        if pedaco["type"] == "audio":
-            bytes_audio += pedaco["data"]
-    audio_b64 = base64.b64encode(bytes_audio).decode("utf-8")
-    return f"data:audio/mp3;base64,{audio_b64}"
-
-async def buscar_imagens_web(termo: str) -> List[str]:
+async def gerar_voz_mp3(texto: str) -> Optional[str]:
+    if not texto:
+        return None
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-        }
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            resp = await client.get("https://bing.com", params={"q": termo, "form": "HDRSC2"}, headers=headers)
-            urls = re.findall(r'murl&quot;:&quot;(https?://[^&]+?)&quot;', resp.text)
-            if not urls:
-                urls = re.findall(r'"murl":"(https?://[^"]+?)"', resp.text)
-            validas = []
-            for u in urls:
-                if not u.lower().endswith(".svg") and u not in validas:
-                    validas.append(u)
-                if len(validas) >= 4:
-                    break
-            return validas
+        comunicador = edge_tts.Communicate(texto, "pt-BR-AntonioNeural")
+        bytes_audio = b""
+        async for pedaco in comunicador.stream():
+            if pedaco["type"] == "audio":
+                bytes_audio += pedaco["data"]
+        if not bytes_audio:
+            return None
+        audio_b64 = base64.b64encode(bytes_audio).decode("utf-8")
+        return f"data:audio/mp3;base64,{audio_b64}"
     except Exception:
-        return []
+        return None
+
+async def buscar_imagens_web(termo: str) -> Optional[str]:
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    }
+    urls_candidatas = []
+    try:
+        res_busca = cliente_groq.chat.completions.create(
+            model="openai/gpt-oss-120b",
+            messages=[
+                {
+                    "role": "system",
+                    "content": "Busque na web imagens do item pedido e retorne APENAS uma lista com ate 5 URLs diretas de imagens (.jpg, .jpeg, .png, .webp), uma por linha, sem texto extra."
+                },
+                {"role": "user", "content": f"Encontre links diretos de fotos reais de: {termo}"}
+            ],
+            tools=[{"type": "browser_search"}],
+            temperature=0.2
+        )
+        txt = next(iter(res_busca.choices)).message.content or ""
+        urls_candidatas = re.findall(r'https?://[^\s\)\]\>"\']+\.(?:jpg|jpeg|png|webp)(?:\?[^\s\)\]\>"\']*)?', txt, re.IGNORECASE)
+    except Exception:
+        pass
+
+    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+        for u in urls_candidatas:
+            try:
+                r = await client.get(u, headers=headers)
+                ctype = r.headers.get("content-type", "")
+                if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 4000:
+                    b64 = base64.b64encode(r.content).decode("utf-8")
+                    return f"data:{ctype.split(';')[0]};base64,{b64}"
+            except Exception:
+                continue
+    return None
 
 async def gerar_imagem_segura(prompt_en: str):
     acc_id = os.environ.get("CF_ACCOUNT_ID")
@@ -217,10 +239,14 @@ async def finalizar_resposta(texto_bruto: str):
 
     if busca:
         termo = busca.group(1).strip()
-        urls = await buscar_imagens_web(termo)
-        msg = texto_limpo or f"Aqui esta uma imagem real de {termo}."
+        img_real = await buscar_imagens_web(termo)
+        if img_real:
+            msg = texto_limpo or f"Aqui esta uma imagem real de {termo}."
+            audio_mp3 = await gerar_voz_mp3(msg)
+            return {"resposta": msg, "imagem_gerada": img_real, "audio_mp3": audio_mp3}
+        msg = (texto_limpo + "\n\nNao encontrei uma foto direta disponivel para esse modelo especifico.").strip()
         audio_mp3 = await gerar_voz_mp3(msg)
-        return {"resposta": msg, "imagem_gerada": urls if urls else None, "audio_mp3": audio_mp3}
+        return {"resposta": msg, "imagem_gerada": None, "audio_mp3": audio_mp3}
 
     if gerar:
         prompt_en = gerar.group(1).strip()
@@ -288,7 +314,7 @@ async def conversar(dados: Mensagem):
                     "Mantenha o contexto das mensagens anteriores da conversa. "
                     "REGRAS DE FORMATACAO: NUNCA use asteriscos (**), hashtags (#), tabelas com barras (|) ou marcadores markdown. Responda em texto corrido natural e direto em portugues. "
                     "REGRAS DE IMAGEM: "
-                    "1) Se o usuario pedir uma foto real, exemplo de um produto, objeto, jogo, pessoa ou lugar existente na internet, adicione no final da resposta uma linha com: BUSCA_IMG: termo exato da busca. "
+                    "1) Sempre que o usuario pedir uma imagem, foto ou exemplo visual de algo que existe (produto, objeto, console, carro, lugar, animal), adicione obrigatoriamente na ultima linha: BUSCA_IMG: nome exato do item. "
                     "2) SOMENTE se o usuario pedir explicitamente para criar, gerar, desenhar ou inventar uma arte/imagem nova, responda com: GERAR_IMG: descricao detalhada em ingles."
                 )
             }
