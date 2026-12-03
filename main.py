@@ -1,9 +1,10 @@
 import os
 import base64
 import socket
-from typing import Optional
+from datetime import datetime, timezone, timedelta
+from typing import Optional, List
 from fastapi import FastAPI, UploadFile, File
-from fastapi.responses import HTMLResponse, JSONResponse, Response,FileResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from groq import Groq
@@ -46,24 +47,27 @@ PAGINA = (
     '<title>Agentes IA</title><style>'
     '*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}'
     'body{background:#0b111a;color:#e2e8f0;display:flex;flex-direction:column;height:100dvh}'
-    'header{background:#131c2a;padding:14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b}'
+    'header{background:#131c2a;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b}'
     'header h1{font-size:18px;color:#38bdf8}'
-    '#v{background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:20px;font-weight:bold}'
+    '.hb{display:flex;gap:8px}'
+    '#v,#l{background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:20px;font-weight:bold;font-size:13px}'
     '#v.off{background:#475569}'
+    '#l{background:#334155;color:#e2e8f0}'
     '#c{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}'
     '.m{max-width:85%;padding:12px;border-radius:16px;font-size:15px;line-height:1.4;word-wrap:break-word}'
     '.u{background:#0284c7;color:#fff;align-self:flex-end}'
     '.b{background:#1e293b;color:#f1f5f9;align-self:flex-start}'
-    '.b img{max-width:100%;border-radius:10px;margin-top:8px;display:block}'
+    '.m img{max-width:100%;border-radius:10px;margin-top:8px;display:block}'
     '.o{margin-top:8px;background:#334155;color:#38bdf8;border:none;padding:5px 10px;border-radius:8px;font-size:12px}'
     'footer{background:#131c2a;padding:10px;display:flex;gap:8px;align-items:center;border-top:1px solid #1e293b}'
     'input[type=text]{flex:1;background:#1e293b;border:1px solid #334155;color:#fff;padding:12px;border-radius:24px;font-size:15px;outline:none}'
     '.i{width:44px;height:44px;border-radius:50%;border:none;background:#1e293b;color:#38bdf8;font-size:18px;flex-shrink:0}'
     '.g{background:#ef4444!important;color:#fff!important}'
+    '.ok{background:#10b981!important;color:#fff!important}'
     '#e{background:#10b981;color:#fff}'
     '</style></head><body>'
-    '<header><h1>Agentes IA</h1><button id="v">Voz: ON</button></header>'
-    '<div id="c"><div class="m b">Ola! Pode digitar, tocar no microfone para falar ou pedir uma imagem.</div></div>'
+    '<header><h1>Agentes IA</h1><div class="hb"><button id="l">🗑️ Limpar</button><button id="v">Voz: ON</button></div></header>'
+    '<div id="c"><div class="m b">Ola! Pode digitar, tocar no microfone para falar, tirar foto ou pedir uma imagem.</div></div>'
     '<footer><input type="file" id="f" accept="image/*" hidden/>'
     '<button class="i" id="bf">📷</button>'
     '<input type="text" id="t" placeholder="Escreva ou fale..."/>'
@@ -72,23 +76,37 @@ PAGINA = (
     '<script>'
     'if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(()=>{})}'
     'const c=document.getElementById("c"),t=document.getElementById("t"),e=document.getElementById("e"),'
-    'bm=document.getElementById("bm"),bf=document.getElementById("bf"),f=document.getElementById("f"),v=document.getElementById("v");'
-    'let va=true,fb=null,mr=null,ac=[],aa=null;'
+    'bm=document.getElementById("bm"),bf=document.getElementById("bf"),f=document.getElementById("f"),'
+    'v=document.getElementById("v"),l=document.getElementById("l");'
+    'let va=true,fb=null,mr=null,ac=[],aa=null,hist=[];'
     'v.onclick=()=>{va=!va;v.textContent=va?"Voz: ON":"Voz: OFF";v.classList.toggle("off",!va)};'
+    'l.onclick=()=>{hist=[];fb=null;bf.classList.remove("ok");c.innerHTML=\'<div class="m b">Memoria limpa! Como posso ajudar?</div>\'};'
     'bf.onclick=()=>f.click();'
-    'f.onchange=ev=>{const fl=ev.target.files;if(!fl)return;const r=new FileReader();'
-    'r.onload=()=>{fb=r.result;t.placeholder="Foto anexada! Digite..."};r.readAsDataURL(fl)};'
+    'function comprimirImagem(file){return new Promise(res=>{'
+    'const r=new FileReader();r.onload=ev=>{'
+    'const img=new Image();img.onload=()=>{'
+    'const max=1024;let w=img.width,h=img.height;'
+    'if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max}else{w=Math.round(w*max/h);h=max}}'
+    'const cv=document.createElement("canvas");cv.width=w;cv.height=h;'
+    'cv.getContext("2d").drawImage(img,0,0,w,h);res(cv.toDataURL("image/jpeg",0.82))};'
+    'img.src=ev.target.result};r.readAsDataURL(file)})}'
+    'f.onchange=async ev=>{const fl=ev.target.files[0];if(!fl)return;'
+    't.placeholder="Processando foto...";fb=await comprimirImagem(fl);f.value="";'
+    'bf.classList.add("ok");t.placeholder="Foto pronta! Digite ou envie ➤"};'
     'function toc(b){if(!b)return;if(aa)aa.pause();aa=new Audio(b);aa.play().catch(()=>{})}'
     'function add(tx,tp,im=null,au=null){const d=document.createElement("div");d.className="m "+tp;d.textContent=tx;'
     'if(im){const i=document.createElement("img");i.src=im;d.appendChild(i)}'
     'if(au){const b=document.createElement("button");b.className="o";b.textContent="🔊 Ouvir";b.onclick=()=>toc(au);'
     'd.appendChild(document.createElement("br"));d.appendChild(b);if(va)toc(au)}'
     'c.appendChild(d);c.scrollTop=c.scrollHeight;return d}'
-    'async function env(tm=null){const tx=tm||t.value.trim();if(!tx&&!fb)return;add(tx||"Foto","u");'
-    't.value="";t.placeholder="Escreva ou fale...";const im=fb;fb=null;const cg=add("Pensando...","b");'
+    'async function env(tm=null){const tx=tm||t.value.trim();if(!tx&&!fb)return;'
+    'const im=fb;fb=null;bf.classList.remove("ok");add(tx||"📷 Foto enviada","u",im);'
+    't.value="";t.placeholder="Escreva ou fale...";const cg=add("Pensando...","b");'
     'try{const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},'
-    'body:JSON.stringify({texto:tx||"Descreva esta foto",imagem_base64:im})});'
-    'const d=await r.json();cg.remove();add(d.resposta,"b",d.imagem_gerada,d.audio_mp3)'
+    'body:JSON.stringify({texto:tx||"Analise esta imagem em detalhes e responda em portugues.",imagem_base64:im,historico:hist.slice(-10)})});'
+    'const d=await r.json();cg.remove();add(d.resposta,"b",d.imagem_gerada,d.audio_mp3);'
+    'hist.push({role:"user",content:im?(tx?tx+" [Foto anexada]":"[Foto anexada]"):tx});'
+    'hist.push({role:"assistant",content:d.resposta});'
     '}catch(er){cg.textContent="Erro de rede: "+er.message}}'
     'e.onclick=()=>env();t.onkeypress=ev=>{if(ev.key==="Enter")env()};'
     'bm.onclick=async()=>{if(mr&&mr.state==="recording"){mr.stop();bm.classList.remove("g");return}'
@@ -101,9 +119,14 @@ PAGINA = (
     '</script></body></html>'
 )
 
+class ItemHistorico(BaseModel):
+    role: str
+    content: str
+
 class Mensagem(BaseModel):
     texto: str
     imagem_base64: Optional[str] = None
+    historico: Optional[List[ItemHistorico]] = []
 
 async def gerar_voz_mp3(texto: str) -> str:
     comunicador = edge_tts.Communicate(texto, "pt-BR-AntonioNeural")
@@ -136,10 +159,10 @@ async def gerar_imagem_segura(prompt_en: str):
 @app.get("/", response_class=HTMLResponse)
 def abrir_app():
     return PAGINA
-    
+
 @app.get("/icon.png")
 def icone_png():
-    return FileResponse("file_00000000ceec820eaa300b53a0278936.png", media_type="image/png") 
+    return FileResponse("file_00000000ceec820eaa300b53a0278936.png", media_type="image/png")
 
 @app.get("/manifest.json")
 def manifesto_pwa():
@@ -172,65 +195,3 @@ def service_worker():
 async def transcrever_audio(audio: UploadFile = File(...)):
     try:
         conteudo = await audio.read()
-        transcricao = cliente_groq.audio.transcriptions.create(
-            file=(audio.filename or "voz.webm", conteudo),
-            model="whisper-large-v3-turbo",
-            language="pt"
-        )
-        return {"texto": transcricao.text}
-    except Exception as erro:
-        return {"texto": "", "erro": str(erro)}
-
-@app.post("/chat")
-async def conversar(dados: Mensagem):
-    try:
-        if dados.imagem_base64:
-            resposta = cliente_groq.chat.completions.create(
-                model="meta-llama/llama-4-scout-17b-16e-instruct",
-                messages=[{
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": dados.texto or "Descreva esta imagem em portugues de forma direta."},
-                        {"type": "image_url", "image_url": {"url": dados.imagem_base64}}
-                    ]
-                }],
-                temperature=0.5
-            )
-            texto_final = next(iter(resposta.choices)).message.content
-            audio_mp3 = await gerar_voz_mp3(texto_final)
-            return {"resposta": texto_final, "imagem_gerada": None, "audio_mp3": audio_mp3}
-
-        resposta = cliente_groq.chat.completions.create(
-            model="openai/gpt-oss-20b",
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        "Voce e um assistente pessoal rapido e direto. "
-"Se o usuario pedir para criar, gerar, desenhar ou mostrar uma imagem/foto/desenho, "
-                        "NAO explique como desenhar. Responda APENAS com o prefixo 'IMG:' seguido da descricao visual detalhada em ingles (ex: IMG: a futuristic car with wings flying in the sky). "
-                        "Para qualquer outra pergunta, responda em portugues de forma curta, natural e sem asteriscos."
-                    )
-                },
-                {"role": "user", "content": dados.texto}
-            ],
-            temperature=0.6
-        )
-        texto_final = next(iter(resposta.choices)).message.content.strip()
-
-        if texto_final.startswith("IMG:"):
-            prompt_en = texto_final[4:].strip()
-            img_pronta, motivo_erro = await gerar_imagem_segura(prompt_en)
-            if img_pronta:
-                msg_resposta = "Aqui esta a imagem que voce pediu."
-                audio_mp3 = await gerar_voz_mp3(msg_resposta)
-                return {"resposta": msg_resposta, "imagem_gerada": img_pronta, "audio_mp3": audio_mp3}
-            else:
-                audio_mp3 = await gerar_voz_mp3(motivo_erro)
-                return {"resposta": motivo_erro, "imagem_gerada": None, "audio_mp3": audio_mp3}
-
-        audio_mp3 = await gerar_voz_mp3(texto_final)
-        return {"resposta": texto_final, "imagem_gerada": None, "audio_mp3": audio_mp3}
-
-    except Exception as erro:
-        return {"resposta": "Erro interno no servidor.", "imagem_gerada": None, "audio_mp3": None}
