@@ -121,7 +121,6 @@ PAGINA = (
     'mr.start();bm.classList.add("g")}catch(er){alert("Permita o microfone no navegador!")}};'
     '</script></body></html>'
 )
-
 class ItemHistorico(BaseModel):
     role: str
     content: str
@@ -178,3 +177,130 @@ async def gerar_imagem_segura(prompt_en: str):
         headers = {"Authorization": f"Bearer {token.strip()}"}
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(url, headers=headers, json={"prompt": prompt_en})
+            dados = resp.json()
+            if dados.get("success") and dados.get("result", {}).get("image"):
+                b64 = dados["result"]["image"]
+                return f"data:image/jpeg;base64,{b64}", None
+            return None, f"Aviso Cloudflare: {str(dados.get('errors'))[:120]}"
+    except Exception as e:
+        return None, f"Erro Cloudflare: {str(e)[:120]}"
+
+async def finalizar_resposta(texto_bruto: str):
+    busca = re.search(r'BUSCA_IMG:\s*(.+)', texto_bruto)
+    gerar = re.search(r'GERAR_IMG:\s*(.+)', texto_bruto)
+    texto_sem_tag = re.sub(r'(BUSCA_IMG|GERAR_IMG):\s*.+', '', texto_bruto).strip()
+    texto_limpo = limpar_texto(texto_sem_tag)
+
+    if busca:
+        termo = busca.group(1).strip()
+        urls = await buscar_imagens_web(termo)
+        msg = texto_limpo or f"Aqui esta uma imagem real de {termo}."
+        audio_mp3 = await gerar_voz_mp3(msg)
+        return {"resposta": msg, "imagem_gerada": urls if urls else None, "audio_mp3": audio_mp3}
+
+    if gerar:
+        prompt_en = gerar.group(1).strip()
+        img_pronta, motivo_erro = await gerar_imagem_segura(prompt_en)
+        if img_pronta:
+            msg = texto_limpo or "Aqui esta a imagem que voce pediu para criar."
+            audio_mp3 = await gerar_voz_mp3(msg)
+            return {"resposta": msg, "imagem_gerada": img_pronta, "audio_mp3": audio_mp3}
+        audio_mp3 = await gerar_voz_mp3(motivo_erro)
+        return {"resposta": motivo_erro, "imagem_gerada": None, "audio_mp3": audio_mp3}
+
+    audio_mp3 = await gerar_voz_mp3(texto_limpo)
+    return {"resposta": texto_limpo, "imagem_gerada": None, "audio_mp3": audio_mp3}
+
+@app.get("/", response_class=HTMLResponse)
+def abrir_app():
+    return PAGINA
+
+@app.get("/icon.png")
+def icone_png():
+    return FileResponse("file_00000000ceec820eaa300b53a0278936.png", media_type="image/png")
+
+@app.get("/manifest.json")
+def manifesto_pwa():
+    return JSONResponse({
+        "name": "Agentes IA",
+        "short_name": "Agentes IA",
+        "id": "/",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#0b111a",
+        "theme_color": "#0b111a",
+        "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}]
+    })
+
+@app.get("/sw.js")
+def service_worker():
+    return Response(content="self.addEventListener('fetch', e => e.respondWith(fetch(e.request)));", media_type="application/javascript")
+
+@app.post("/transcrever")
+async def transcrever_audio(audio: UploadFile = File(...)):
+    try:
+        conteudo = await audio.read()
+        transcricao = cliente_groq.audio.transcriptions.create(
+            file=(audio.filename or "voz.webm", conteudo),
+            model="whisper-large-v3-turbo",
+            language="pt"
+        )
+        return {"texto": transcricao.text}
+    except Exception as erro:
+        return {"texto": "", "erro": str(erro)}
+
+@app.post("/chat")
+async def conversar(dados: Mensagem):
+    try:
+        fuso_br = timezone(timedelta(hours=-3))
+        data_atual = datetime.now(fuso_br).strftime("%d/%m/%Y %H:%M")
+
+        mensagens_api = [
+            {
+                "role": "system",
+                "content": (
+                    f"Voce e um assistente pessoal rapido, inteligente e atualizado em {data_atual} (horario de Brasilia). "
+                    "Voce tem acesso em tempo real a internet. Nunca diga que seu conhecimento vai ate 2024. "
+                    "Mantenha o contexto das mensagens anteriores da conversa. "
+                    "REGRAS DE FORMATACAO: NUNCA use asteriscos (**), hashtags (#), tabelas com barras (|) ou marcadores markdown. Responda em texto corrido natural e direto em portugues. "
+                    "REGRAS DE IMAGEM: "
+                    "1) Se o usuario pedir uma foto real, exemplo de um produto, objeto, jogo, pessoa ou lugar existente na internet, adicione no final da resposta uma linha com: BUSCA_IMG: termo exato da busca. "
+                    "2) SOMENTE se o usuario pedir explicitamente para criar, gerar, desenhar ou inventar uma arte/imagem nova, responda com: GERAR_IMG: descricao detalhada em ingles."
+                )
+            }
+        ]
+
+        if dados.historico:
+            for item in dados.historico:
+                if item.role in ("user", "assistant") and item.content:
+                    mensagens_api.append({"role": item.role, "content": item.content})
+
+        if dados.imagem_base64:
+            mensagens_api.append({
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": dados.texto or "Descreva e analise esta imagem em detalhes em portugues."},
+                    {"type": "image_url", "image_url": {"url": dados.imagem_base64}}
+                ]
+            })
+            resposta = cliente_groq.chat.completions.create(
+                model="qwen/qwen3.8-27b",
+                messages=mensagens_api,
+                temperature=0.5
+            )
+            texto_bruto = next(iter(resposta.choices)).message.content.strip()
+            return await finalizar_resposta(texto_bruto)
+
+        mensagens_api.append({"role": "user", "content": dados.texto})
+
+        resposta = cliente_groq.chat.completions.create(
+            model="openai/gpt-oss-120b",
+            messages=mensagens_api,
+            tools=[{"type": "browser_search"}],
+            temperature=0.6
+        )
+        texto_bruto = next(iter(resposta.choices)).message.content.strip()
+        return await finalizar_resposta(texto_bruto)
+
+    except Exception as erro:
+        return {"resposta": f"Erro no servidor: {str(erro)[:120]}", "imagem_gerada": None, "audio_mp3": None}
