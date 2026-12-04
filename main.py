@@ -176,29 +176,51 @@ async def gerar_voz_mp3(texto: str) -> Optional[str]:
         return f"data:audio/mp3;base64,{audio_b64}"
     except Exception:
         return None
-
+        
 async def buscar_imagens_web(termo: str) -> Optional[str]:
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     }
     urls_candidatas = []
-    try:
-        res_busca = cliente_groq.chat.completions.create(
-            model="openai/gpt-oss-120b",
-            messages=[
-                {
-                    "role": "system",
-                    "content": "Busque na web imagens do item pedido e retorne APENAS uma lista com ate 5 URLs diretas de imagens (.jpg, .jpeg, .png, .webp), uma por linha, sem texto extra."
-                },
-                {"role": "user", "content": f"Encontre links diretos de fotos reais de: {termo}"}
-            ],
-            tools=[{"type": "browser_search"}],
-            temperature=0.2
-        )
-        txt = next(iter(res_busca.choices)).message.content or ""
-        urls_candidatas = re.findall(r'https?://[^\s\)\]\>"\']+\.(?:jpg|jpeg|png|webp)(?:\?[^\s\)\]\>"\']*)?', txt, re.IGNORECASE)
-    except Exception:
-        pass
+    serper_key = os.environ.get("SERPER_API_KEY")
+
+    if serper_key:
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.post(
+                    "https://serper.dev",
+                    headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"},
+                    json={"q": termo, "gl": "br", "hl": "pt-br", "num": 5}
+                )
+                for item in r.json().get("images", []):
+                    u = item.get("imageUrl")
+                    if u:
+                        urls_candidatas.append(u)
+        except Exception:
+            pass
+
+    if not urls_candidatas:
+        try:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+                r = await client.get(
+                    "https://wikipedia.org",
+                    params={
+                        "action": "query",
+                        "generator": "search",
+                        "gsrsearch": termo,
+                        "gsrlimit": 3,
+                        "prop": "pageimages",
+                        "piprop": "original",
+                        "format": "json"
+                    },
+                    headers=headers
+                )
+                for p in r.json().get("query", {}).get("pages", {}).values():
+                    u = p.get("original", {}).get("source")
+                    if u:
+                        urls_candidatas.append(u)
+        except Exception:
+            pass
 
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
         for u in urls_candidatas:
