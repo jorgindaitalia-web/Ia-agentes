@@ -369,7 +369,7 @@ async def conversar(dados: Mensagem):
                     "Mantenha o contexto das mensagens anteriores da conversa. "
                     "REGRAS DE FORMATACAO: NUNCA use asteriscos (**), hashtags (#), tabelas com barras (|) ou marcadores markdown. Responda em texto corrido natural e direto em portugues. "
                     "REGRAS DE IMAGEM: "
-                    "1) Sempre que o usuario pedir uma imagem, foto ou exemplo visual de algo que existe (produto, objeto, console, carro, lugar, animal), adicione obrigatoriamente na ultima linha: BUSCA_IMG: nome exato do item. "
+                    "1) Sempre que o usuario pedir uma imagem ou foto de algo que existe, NAO diga para ele buscar no Google. Responda mostrando a foto e adicione obrigatoriamente na ultima linha: BUSCA_IMG: apenas 2 a 4 palavras-chave exatas do produto (ex: BUSCA_IMG: PlayStation 5 console branco). "
                     "2) SOMENTE se o usuario pedir explicitamente para criar, gerar, desenhar ou inventar uma arte/imagem nova, responda com: GERAR_IMG: descricao detalhada em ingles."
                 )
             }
