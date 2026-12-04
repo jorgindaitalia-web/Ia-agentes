@@ -125,7 +125,7 @@ PAGINA = (
     'pararCam();bc.classList.add("ok");bf.classList.remove("ok");t.placeholder="Foto capturada! Digite ou envie"};'
     'bf.onclick=()=>f.click();'
     'f.onchange=ev=>{const fl=ev.target.files[0];if(!fl)return;'
-    'if(fl.type.startsWith("image/"){t.placeholder="Carregando foto...";const u=URL.createObjectURL(fl);const img=new Image();'
+    'if(fl.type.startsWith("image/")){t.placeholder="Carregando foto...";const u=URL.createObjectURL(fl);const img=new Image();'
     'img.onload=()=>{const max=1024;let w=img.width,h=img.height;'
     'if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max}else{w=Math.round(w*max/h);h=max}}'
     'const cv=document.createElement("canvas");cv.width=w;cv.height=h;'
