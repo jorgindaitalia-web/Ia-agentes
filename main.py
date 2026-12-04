@@ -125,7 +125,7 @@ PAGINA = (
     'pararCam();bc.classList.add("ok");bf.classList.remove("ok");t.placeholder="Foto capturada! Digite ou envie"};'
     'bf.onclick=()=>f.click();'
     'f.onchange=ev=>{const fl=ev.target.files[0];if(!fl)return;'
-    'if(fl.type.startsWith("image/")){t.placeholder="Carregando foto...";const u=URL.createObjectURL(fl);const img=new Image();'
+    'if(fl.type.startsWith("image/"){t.placeholder="Carregando foto...";const u=URL.createObjectURL(fl);const img=new Image();'
     'img.onload=()=>{const max=1024;let w=img.width,h=img.height;'
     'if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max}else{w=Math.round(w*max/h);h=max}}'
     'const cv=document.createElement("canvas");cv.width=w;cv.height=h;'
@@ -148,6 +148,24 @@ PAGINA = (
     'else{add("Ola! Escolha um agente acima, tire foto, envie PDF ou fale comigo.","b",null,null,false)}'
     'async function env(tm=null){const tx=tm||t.value.trim();if(!tx&&!fb&&!arqB64)return;'
     'const im=fb,ab=arqB64,an=arqNome;fb=null;arqB64=null;arqNome=null;bc.classList.remove("ok");bf.classList.remove("ok");'
+    'const rotulo=tx||(im?"Foto enviada":"Arquivo: "+an);add(rotulo,"u",im,null,false);'
+    't.value="";t.placeholder="Escreva ou fale...";const cg=add("Pensando...","b",null,null,false);'
+    'try{const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},'
+    'body:JSON.stringify({texto:tx||"Analise este conteudo em detalhes.",imagem_base64:im,arquivo_base64:ab,arquivo_nome:an,agente:ag.value,historico:hist.slice(-10)})});'
+    'const d=await r.json();cg.remove();add(d.resposta,"b",d.imagem_gerada,d.audio_mp3,true);'
+    'hist.push({role:"user",content:rotulo});hist.push({role:"assistant",content:d.resposta});salvarHist();'
+    '}catch(er){cg.textContent="Erro de rede: "+er.message}}'
+    'e.onclick=()=>env();t.onkeypress=ev=>{if(ev.key==="Enter")env()};'
+    'async function iniciarMic(){if(mr&&mr.state==="recording")return;'
+    'try{const s=await navigator.mediaDevices.getUserMedia({audio:true});mr=new MediaRecorder(s);ac=[];'
+    'mr.ondataavailable=ev=>ac.push(ev.data);mr.onstop=async()=>{s.getTracks().forEach(k=>k.stop());'
+    'const b=new Blob(ac,{type:"audio/webm"}),fd=new FormData();fd.append("audio",b,"v.webm");'
+    't.placeholder="Ouvindo...";const r=await fetch("/transcrever",{method:"POST",body:fd});'
+    'const d=await r.json();t.placeholder="Escreva ou fale...";if(d.texto)env(d.texto)};'
+    'mr.start();bm.classList.add("g")}catch(er){alert("Permita o microfone no navegador!")}}'
+    'bm.onclick=()=>{if(mr&&mr.state==="recording"){mr.stop();bm.classList.remove("g")}else{iniciarMic()}};'
+    '</script></body></html>'
+)
 class ItemHistorico(BaseModel):
     role: str
     content: str
