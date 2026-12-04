@@ -353,6 +353,30 @@ async def transcrever_audio(audio: UploadFile = File(...)):
     except Exception as erro:
         return {"texto": "", "erro": str(erro)}
 
+async def buscar_web_rapida(consulta: str) -> str:
+    serper_key = os.environ.get("SERPER_API_KEY")
+    if not serper_key:
+        return ""
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.post(
+                "https://serper.dev",
+                headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"},
+                json={"q": consulta, "gl": "br", "hl": "pt-br", "num": 4}
+            )
+            dados = r.json()
+            trechos = []
+            if dados.get("answerBox", {}).get("snippet"):
+                trechos.append(dados["answerBox"]["snippet"])
+            for item in dados.get("organic", [])[:3]:
+                titulo = item.get("title", "")
+                snip = item.get("snippet", "")
+                if snip:
+                    trechos.append(f"{titulo}: {snip}")
+            return "\n".join(trechos)[:1500]
+    except Exception:
+        return ""
+
 @app.post("/chat")
 async def conversar(dados: Mensagem):
     try:
@@ -365,20 +389,20 @@ async def conversar(dados: Mensagem):
                 "role": "system",
                 "content": (
                     f"{perfil} Hoje e {data_atual} (horario de Brasilia). "
-                    "Voce tem acesso em tempo real a internet. Nunca diga que seu conhecimento vai ate 2024. "
+                    "Voce tem acesso em tempo real a internet atraves dos resultados fornecidos. Nunca diga que seu conhecimento vai ate 2024. "
                     "Mantenha o contexto das mensagens anteriores da conversa. "
                     "REGRAS DE FORMATACAO: NUNCA use asteriscos (**), hashtags (#), tabelas com barras (|) ou marcadores markdown. Responda em texto corrido natural e direto em portugues. "
                     "REGRAS DE IMAGEM: "
-                    "1) Sempre que o usuario pedir uma imagem ou foto de algo que existe, NAO diga para ele buscar no Google. Responda mostrando a foto e adicione obrigatoriamente na ultima linha: BUSCA_IMG: apenas 2 a 4 palavras-chave exatas do produto (ex: BUSCA_IMG: PlayStation 5 console branco). "
+                    "1) Sempre que o usuario pedir uma imagem ou foto de algo que existe, NAO diga para ele buscar no Google. Responda mostrando a foto e adicione obrigatoriamente na ultima linha: BUSCA_IMG: apenas 2 a 4 palavras-chave exatas do produto (ex: BUSCA_IMG: TV 60 polegadas Samsung). "
                     "2) SOMENTE se o usuario pedir explicitamente para criar, gerar, desenhar ou inventar uma arte/imagem nova, responda com: GERAR_IMG: descricao detalhada em ingles."
                 )
             }
         ]
 
         if dados.historico:
-            for item in dados.historico:
+            for item in dados.historico[-6:]:
                 if item.role in ("user", "assistant") and item.content:
-                    mensagens_api.append({"role": item.role, "content": item.content})
+                    mensagens_api.append({"role": item.role, "content": item.content[:800]})
 
         if dados.imagem_base64:
             mensagens_api.append({
@@ -399,18 +423,29 @@ async def conversar(dados: Mensagem):
         prompt_usuario = dados.texto
         if dados.arquivo_base64:
             conteudo_doc = extrair_texto_arquivo(dados.arquivo_base64, dados.arquivo_nome or "arquivo.txt")
-            prompt_usuario = f"Conteudo do arquivo ({dados.arquivo_nome}):\n{conteudo_doc}\n\nPedido do usuario: {dados.texto}"
+            prompt_usuario = f"Conteudo do arquivo ({dados.arquivo_nome}):\n{conteudo_doc[:6000]}\n\nPedido do usuario: {dados.texto}"
+        else:
+            contexto_web = await buscar_web_rapida(dados.texto)
+            if contexto_web:
+                prompt_usuario = f"Informacoes atuais da web:\n{contexto_web}\n\nPergunta do usuario: {dados.texto}"
 
         mensagens_api.append({"role": "user", "content": prompt_usuario})
 
-        resposta = cliente_groq.chat.completions.create(
-            model="openai/gpt-oss-20b",
-            messages=mensagens_api,
-            tools=[{"type": "browser_search"}],
-            temperature=0.6
-        )
-        texto_bruto = next(iter(resposta.choices)).message.content.strip()
-        return await finalizar_resposta(texto_bruto)
+        ultimo_erro = None
+        for modelo in ("openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"):
+            try:
+                resposta = cliente_groq.chat.completions.create(
+                    model=modelo,
+                    messages=mensagens_api,
+                    temperature=0.6
+                )
+                texto_bruto = next(iter(resposta.choices)).message.content.strip()
+                return await finalizar_resposta(texto_bruto)
+            except Exception as e:
+                ultimo_erro = e
+                continue
+
+        return {"resposta": f"Limite temporario atingido, tente em alguns segundos. ({str(ultimo_erro)[:80]})", "imagem_gerada": None, "audio_mp3": None}
 
     except Exception as erro:
         return {"resposta": f"Erro no servidor: {str(erro)[:120]}", "imagem_gerada": None, "audio_mp3": None}
