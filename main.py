@@ -222,10 +222,7 @@ async def gerar_voz_mp3(texto: str) -> Optional[str]:
         return None
 
 async def buscar_imagens_web(termo: str) -> Optional[str]:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-    }
-    urls_candidatas = []
+    headers = {"User-Agent": "AgentesIA/1.0 (https://github.com)"}
     serper_key = os.environ.get("SERPER_API_KEY")
 
     if serper_key:
@@ -236,47 +233,39 @@ async def buscar_imagens_web(termo: str) -> Optional[str]:
                     headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"},
                     json={"q": termo, "gl": "br", "hl": "pt-br", "num": 5}
                 )
-                for item in r.json().get("images", []):
-                    u = item.get("imageUrl")
+                imgs = r.json().get("images", [])
+                for item in imgs:
+                    u = item.get("thumbnailUrl") or item.get("imageUrl")
                     if u:
-                        urls_candidatas.append(u)
+                        return u
         except Exception:
             pass
 
-    if not urls_candidatas:
+    for lang in ("pt", "en"):
         try:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
                 r = await client.get(
-                    "https://wikipedia.org",
+                    f"https://{lang}.wikipedia.org/w/api.php",
                     params={
                         "action": "query",
                         "generator": "search",
                         "gsrsearch": termo,
                         "gsrlimit": 3,
                         "prop": "pageimages",
-                        "piprop": "original",
+                        "piprop": "thumbnail",
+                        "pithumbsize": 600,
                         "format": "json"
                     },
                     headers=headers
                 )
                 for p in r.json().get("query", {}).get("pages", {}).values():
-                    u = p.get("original", {}).get("source")
+                    u = p.get("thumbnail", {}).get("source")
                     if u:
-                        urls_candidatas.append(u)
+                        return u
         except Exception:
-            pass
-
-    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-        for u in urls_candidatas:
-            try:
-                r = await client.get(u, headers=headers)
-                ctype = r.headers.get("content-type", "")
-                if r.status_code == 200 and ctype.startswith("image/") and len(r.content) > 4000:
-                    b64 = base64.b64encode(r.content).decode("utf-8")
-                    return f"data:{ctype.split(';')[0]};base64,{b64}"
-            except Exception:
-                continue
+            continue
     return None
+    
 async def gerar_imagem_segura(prompt_en: str):
     acc_id = os.environ.get("CF_ACCOUNT_ID")
     token = os.environ.get("CF_API_TOKEN")
