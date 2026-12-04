@@ -1,5 +1,6 @@
 import os
 import re
+import io
 import base64
 import socket
 from datetime import datetime, timezone, timedelta
@@ -12,6 +13,11 @@ from groq import Groq
 import edge_tts
 import httpx
 import dns.resolver
+
+try:
+    from pypdf import PdfReader
+except ImportError:
+    PdfReader = None
 
 _orig_getaddrinfo = socket.getaddrinfo
 def _custom_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
@@ -48,18 +54,18 @@ PAGINA = (
     '<title>Agentes IA</title><style>'
     '*{box-sizing:border-box;margin:0;padding:0;font-family:sans-serif}'
     'body{background:#0b111a;color:#e2e8f0;display:flex;flex-direction:column;height:100dvh}'
-    'header{background:#131c2a;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #1e293b}'
-    'header h1{font-size:18px;color:#38bdf8}'
-    '.hb{display:flex;gap:8px}'
-    '#v,#l{background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:20px;font-weight:bold;font-size:13px}'
-    '#v.off{background:#475569}'
-    '#l{background:#334155;color:#e2e8f0}'
+    'header{background:#131c2a;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;gap:6px;border-bottom:1px solid #1e293b}'
+    'select{background:#1e293b;color:#38bdf8;border:1px solid #334155;padding:6px 8px;border-radius:14px;font-size:13px;font-weight:bold;outline:none;max-width:135px}'
+    '.hb{display:flex;gap:5px;flex-shrink:0}'
+    '.hbtn{background:#334155;color:#e2e8f0;border:none;padding:6px 9px;border-radius:16px;font-weight:bold;font-size:12px}'
+    '.hbtn.on{background:#10b981;color:#fff}'
     '#c{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}'
     '.m{max-width:85%;padding:12px;border-radius:16px;font-size:15px;line-height:1.4;word-wrap:break-word;white-space:pre-line}'
     '.u{background:#0284c7;color:#fff;align-self:flex-end}'
     '.b{background:#1e293b;color:#f1f5f9;align-self:flex-start}'
     '.m img{max-width:100%;border-radius:10px;margin-top:8px;display:block}'
-    '.o{margin-top:8px;background:#334155;color:#38bdf8;border:none;padding:5px 10px;border-radius:8px;font-size:12px}'
+    '.acoes{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}'
+    '.o{background:#334155;color:#38bdf8;border:none;padding:5px 10px;border-radius:8px;font-size:12px}'
     'footer{background:#131c2a;padding:8px;display:flex;gap:6px;align-items:center;border-top:1px solid #1e293b}'
     'input[type=text]{flex:1;min-width:0;background:#1e293b;border:1px solid #334155;color:#fff;padding:11px;border-radius:24px;font-size:15px;outline:none}'
     '.i{width:42px;height:42px;border-radius:50%;border:none;background:#1e293b;color:#38bdf8;font-size:17px;flex-shrink:0}'
@@ -72,15 +78,19 @@ PAGINA = (
     '.camBtn{padding:12px 18px;border-radius:24px;border:none;font-size:15px;font-weight:bold;color:#fff;background:#334155}'
     '#btnTirar{background:#10b981;padding:14px 26px}'
     '</style></head><body>'
-    '<header><h1>Agentes IA</h1><div class="hb"><button id="l">Limpar</button><button id="v">Voz: ON</button></div></header>'
-    '<div id="c"><div class="m b">Ola! Pode digitar, falar, tirar foto na camera ou pedir imagens.</div></div>'
+    '<header><select id="ag"><option value="geral">Assistente</option><option value="compras">Compras</option>'
+    '<option value="professor">Professor</option><option value="redator">Redator</option></select>'
+    '<div class="hb"><button class="hbtn" id="l">Limpar</button>'
+    '<button class="hbtn" id="cm">Auto-Mic</button>'
+    '<button class="hbtn on" id="v">Voz: ON</button></div></header>'
+    '<div id="c"></div>'
     '<div id="camBox"><video id="vid" autoplay playsinline></video>'
     '<div class="camCtr"><button class="camBtn" id="btnFecharCam">Cancelar</button>'
     '<button class="camBtn" id="btnVirarCam">Virar</button>'
     '<button class="camBtn" id="btnTirar">Tirar Foto</button></div></div>'
-    '<footer><input type="file" id="f" accept="image/*" style="display:none"/>'
+    '<footer><input type="file" id="f" accept="image/*,.pdf,.txt" style="display:none"/>'
     '<button class="i" id="bc" title="Camera">📷</button>'
-    '<button class="i" id="bf" title="Galeria">🖼️</button>'
+    '<button class="i" id="bf" title="Galeria ou PDF">📎</button>'
     '<input type="text" id="t" placeholder="Escreva ou fale..."/>'
     '<button class="i" id="bm">🎤</button>'
     '<button class="i" id="e">➤</button></footer>'
@@ -89,15 +99,21 @@ PAGINA = (
     'const c=document.getElementById("c"),t=document.getElementById("t"),e=document.getElementById("e"),'
     'bm=document.getElementById("bm"),bf=document.getElementById("bf"),bc=document.getElementById("bc"),'
     'f=document.getElementById("f"),v=document.getElementById("v"),l=document.getElementById("l"),'
+    'cm=document.getElementById("cm"),ag=document.getElementById("ag"),'
     'camBox=document.getElementById("camBox"),vid=document.getElementById("vid");'
-    'let va=true,fb=null,mr=null,ac=[],aa=null,hist=[],camStream=null,facing="environment";'
-    'v.onclick=()=>{va=!va;v.textContent=va?"Voz: ON":"Voz: OFF";v.classList.toggle("off",!va)};'
-    'l.onclick=()=>{hist=[];fb=null;bc.classList.remove("ok");bf.classList.remove("ok");c.innerHTML=\'<div class="m b">Memoria limpa!</div>\'};'
+    'let va=true,cont=false,fb=null,arqB64=null,arqNome=null,mr=null,ac=[],aa=null,camStream=null,facing="environment";'
+    'let hist=JSON.parse(localStorage.getItem("ia_hist")||"[]");'
+    'function salvarHist(){try{localStorage.setItem("ia_hist",JSON.stringify(hist.slice(-20)))}catch(e){}}'
+    'v.onclick=()=>{va=!va;v.textContent=va?"Voz: ON":"Voz: OFF";v.classList.toggle("on",va)};'
+    'cm.onclick=()=>{cont=!cont;cm.classList.toggle("on",cont)};'
+    'l.onclick=()=>{hist=[];localStorage.removeItem("ia_hist");fb=null;arqB64=null;arqNome=null;'
+    'bc.classList.remove("ok");bf.classList.remove("ok");c.innerHTML="";'
+    'add("Memoria limpa! Como posso ajudar?","b")};'
     'function pararCam(){if(camStream){camStream.getTracks().forEach(k=>k.stop());camStream=null}camBox.style.display="none"}'
     'async function abrirCam(){pararCam();try{'
     'camStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing},audio:false});'
     'vid.srcObject=camStream;camBox.style.display="flex"}'
-    'catch(err){alert("Permita a camera no navegador ou use o botao de galeria.")}}'
+    'catch(err){alert("Permita a camera no navegador ou use o clipe.")}}'
     'bc.onclick=()=>{facing="environment";abrirCam()};'
     'document.getElementById("btnFecharCam").onclick=pararCam;'
     'document.getElementById("btnVirarCam").onclick=()=>{facing=facing==="environment"?"user":"environment";abrirCam()};'
@@ -105,46 +121,33 @@ PAGINA = (
     'const max=1024;let w=vid.videoWidth,h=vid.videoHeight;'
     'if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max}else{w=Math.round(w*max/h);h=max}}'
     'const cv=document.createElement("canvas");cv.width=w;cv.height=h;'
-    'cv.getContext("2d").drawImage(vid,0,0,w,h);fb=cv.toDataURL("image/jpeg",0.82);'
+    'cv.getContext("2d").drawImage(vid,0,0,w,h);fb=cv.toDataURL("image/jpeg",0.82);arqB64=null;arqNome=null;'
     'pararCam();bc.classList.add("ok");bf.classList.remove("ok");t.placeholder="Foto capturada! Digite ou envie"};'
     'bf.onclick=()=>f.click();'
     'f.onchange=ev=>{const fl=ev.target.files[0];if(!fl)return;'
-    't.placeholder="Carregando foto...";const u=URL.createObjectURL(fl);const img=new Image();'
+    'if(fl.type.startsWith("image/")){t.placeholder="Carregando foto...";const u=URL.createObjectURL(fl);const img=new Image();'
     'img.onload=()=>{const max=1024;let w=img.width,h=img.height;'
     'if(w>max||h>max){if(w>h){h=Math.round(h*max/w);w=max}else{w=Math.round(w*max/h);h=max}}'
     'const cv=document.createElement("canvas");cv.width=w;cv.height=h;'
-    'cv.getContext("2d").drawImage(img,0,0,w,h);fb=cv.toDataURL("image/jpeg",0.82);'
+    'cv.getContext("2d").drawImage(img,0,0,w,h);fb=cv.toDataURL("image/jpeg",0.82);arqB64=null;arqNome=null;'
     'URL.revokeObjectURL(u);f.value="";bf.classList.add("ok");bc.classList.remove("ok");t.placeholder="Foto pronta! Digite ou envie"};'
-    'img.onerror=()=>{URL.revokeObjectURL(u);f.value="";t.placeholder="Escreva ou fale...";alert("Nao foi possivel ler essa foto.")};'
-    'img.src=u};'
-    'function toc(b){if(!b)return;if(aa)aa.pause();aa=new Audio(b);aa.play().catch(()=>{})}'
-    'function add(tx,tp,im=null,au=null){const d=document.createElement("div");d.className="m "+tp;d.textContent=tx;'
-    'if(Array.isArray(im)&&im.length>0){const i=document.createElement("img");let x=0;i.src=im[0];'
-    'i.onerror=()=>{x++;if(x<im.length)i.src=im[x];else i.remove()};d.appendChild(i)}'
-    'else if(typeof im==="string"&&im){const i=document.createElement("img");i.src=im;d.appendChild(i)}'
-    'if(au){const b=document.createElement("button");b.className="o";b.textContent="Ouvir";b.onclick=()=>toc(au);'
-    'd.appendChild(document.createElement("br"));d.appendChild(b);if(va)toc(au)}'
+    'img.src=u}else{const rd=new FileReader();rd.onload=()=>{arqB64=rd.result;arqNome=fl.name;fb=null;'
+    'f.value="";bf.classList.add("ok");bc.classList.remove("ok");t.placeholder="Arquivo: "+fl.name};rd.readAsDataURL(fl)}};'
+    'function toc(b,autoMic=false){if(!b){if(autoMic&&cont)iniciarMic();return}'
+    'if(aa)aa.pause();aa=new Audio(b);aa.onended=()=>{if(autoMic&&cont)iniciarMic()};aa.play().catch(()=>{})}'
+    'function add(tx,tp,im=null,au=null,falar=true){const d=document.createElement("div");d.className="m "+tp;'
+    'const sp=document.createElement("span");sp.textContent=tx;d.appendChild(sp);'
+    'if(im){const i=document.createElement("img");i.src=im;d.appendChild(i)}'
+    'if(tp==="b"){const acDiv=document.createElement("div");acDiv.className="acoes";'
+    'if(au){const b=document.createElement("button");b.className="o";b.textContent="Ouvir";b.onclick=()=>toc(au,false);acDiv.appendChild(b)}'
+    'const cp=document.createElement("button");cp.className="o";cp.textContent="Copiar";'
+    'cp.onclick=()=>{navigator.clipboard.writeText(tx);cp.textContent="Copiado!";setTimeout(()=>cp.textContent="Copiar",1500)};'
+    'acDiv.appendChild(cp);d.appendChild(acDiv);if(falar&&va)toc(au,true)}'
     'c.appendChild(d);c.scrollTop=c.scrollHeight;return d}'
-    'async function env(tm=null){const tx=tm||t.value.trim();if(!tx&&!fb)return;'
-    'const im=fb;fb=null;bc.classList.remove("ok");bf.classList.remove("ok");add(tx||"Foto enviada","u",im);'
-    't.value="";t.placeholder="Escreva ou fale...";const cg=add("Pensando...","b");'
-    'try{const r=await fetch("/chat",{method:"POST",headers:{"Content-Type":"application/json"},'
-    'body:JSON.stringify({texto:tx||"Analise esta imagem em detalhes e responda em portugues.",imagem_base64:im,historico:hist.slice(-10)})});'
-    'const d=await r.json();cg.remove();add(d.resposta,"b",d.imagem_gerada,d.audio_mp3);'
-    'hist.push({role:"user",content:im?(tx?tx+" [Foto anexada]":"[Foto anexada]"):tx});'
-    'hist.push({role:"assistant",content:d.resposta});'
-    '}catch(er){cg.textContent="Erro de rede: "+er.message}}'
-    'e.onclick=()=>env();t.onkeypress=ev=>{if(ev.key==="Enter")env()};'
-    'bm.onclick=async()=>{if(mr&&mr.state==="recording"){mr.stop();bm.classList.remove("g");return}'
-    'try{const s=await navigator.mediaDevices.getUserMedia({audio:true});mr=new MediaRecorder(s);ac=[];'
-    'mr.ondataavailable=ev=>ac.push(ev.data);mr.onstop=async()=>{s.getTracks().forEach(k=>k.stop());'
-    'const b=new Blob(ac,{type:"audio/webm"}),fd=new FormData();fd.append("audio",b,"v.webm");'
-    't.placeholder="Ouvindo...";const r=await fetch("/transcrever",{method:"POST",body:fd});'
-    'const d=await r.json();t.placeholder="Escreva ou fale...";if(d.texto)env(d.texto)};'
-    'mr.start();bm.classList.add("g")}catch(er){alert("Permita o microfone no navegador!")}};'
-    '</script></body></html>'
-)
-
+    'if(hist.length>0){hist.forEach(m=>add(m.content,m.role==="user"?"u":"b",null,null,false))}'
+    'else{add("Ola! Escolha um agente acima, tire foto, envie PDF ou fale comigo.","b",null,null,false)}'
+    'async function env(tm=null){const tx=tm||t.value.trim();if(!tx&&!fb&&!arqB64)return;'
+    'const im=fb,ab=arqB64,an=arqNome;fb=null;arqB64=null;arqNome=null;bc.classList.remove("ok");bf.classList.remove("ok");'
 class ItemHistorico(BaseModel):
     role: str
     content: str
@@ -152,7 +155,30 @@ class ItemHistorico(BaseModel):
 class Mensagem(BaseModel):
     texto: str
     imagem_base64: Optional[str] = None
+    arquivo_base64: Optional[str] = None
+    arquivo_nome: Optional[str] = None
+    agente: Optional[str] = "geral"
     historico: Optional[List[ItemHistorico]] = []
+
+AGENTES_PROMPT = {
+    "geral": "Voce e um assistente pessoal rapido, inteligente e direto.",
+    "compras": "Voce e um especialista em compras e produtos. Compare modelos, fichas tecnicas, custo-beneficio e precos atuais no Brasil.",
+    "professor": "Voce e um professor didatico. Explique assuntos passo a passo de forma simples e faca resumos claros.",
+    "redator": "Voce e um redator profissional. Escreva mensagens, textos, legendas e e-mails prontos para copiar e usar."
+}
+
+def extrair_texto_arquivo(b64_data: str, nome: str) -> str:
+    try:
+        raw = base64.b64decode(b64_data.split(",", 1)[-1])
+        if nome and nome.lower().endswith(".pdf"):
+            if not PdfReader:
+                return "[Aviso: adicione pypdf no requirements.txt para ler PDFs]"
+            leitor = PdfReader(io.BytesIO(raw))
+            paginas = [p.extract_text() or "" for p in leitor.pages[:15]]
+            return "\n".join(paginas).strip()[:12000]
+        return raw.decode("utf-8", errors="ignore").strip()[:12000]
+    except Exception as e:
+        return f"[Erro ao ler arquivo: {str(e)}]"
 
 def limpar_texto(texto: str) -> str:
     texto = re.sub(r'【[^】]*】', '', texto)
@@ -176,7 +202,7 @@ async def gerar_voz_mp3(texto: str) -> Optional[str]:
         return f"data:audio/mp3;base64,{audio_b64}"
     except Exception:
         return None
-        
+
 async def buscar_imagens_web(termo: str) -> Optional[str]:
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -233,7 +259,6 @@ async def buscar_imagens_web(termo: str) -> Optional[str]:
             except Exception:
                 continue
     return None
-
 async def gerar_imagem_segura(prompt_en: str):
     acc_id = os.environ.get("CF_ACCOUNT_ID")
     token = os.environ.get("CF_API_TOKEN")
@@ -326,12 +351,13 @@ async def conversar(dados: Mensagem):
     try:
         fuso_br = timezone(timedelta(hours=-3))
         data_atual = datetime.now(fuso_br).strftime("%d/%m/%Y %H:%M")
+        perfil = AGENTES_PROMPT.get(dados.agente or "geral", AGENTES_PROMPT["geral"])
 
         mensagens_api = [
             {
                 "role": "system",
                 "content": (
-                    f"Voce e um assistente pessoal rapido, inteligente e atualizado em {data_atual} (horario de Brasilia). "
+                    f"{perfil} Hoje e {data_atual} (horario de Brasilia). "
                     "Voce tem acesso em tempo real a internet. Nunca diga que seu conhecimento vai ate 2024. "
                     "Mantenha o contexto das mensagens anteriores da conversa. "
                     "REGRAS DE FORMATACAO: NUNCA use asteriscos (**), hashtags (#), tabelas com barras (|) ou marcadores markdown. Responda em texto corrido natural e direto em portugues. "
@@ -363,10 +389,15 @@ async def conversar(dados: Mensagem):
             texto_bruto = next(iter(resposta.choices)).message.content.strip()
             return await finalizar_resposta(texto_bruto)
 
-        mensagens_api.append({"role": "user", "content": dados.texto})
+        prompt_usuario = dados.texto
+        if dados.arquivo_base64:
+            conteudo_doc = extrair_texto_arquivo(dados.arquivo_base64, dados.arquivo_nome or "arquivo.txt")
+            prompt_usuario = f"Conteudo do arquivo ({dados.arquivo_nome}):\n{conteudo_doc}\n\nPedido do usuario: {dados.texto}"
+
+        mensagens_api.append({"role": "user", "content": prompt_usuario})
 
         resposta = cliente_groq.chat.completions.create(
-            model="openai/gpt-oss-120b",
+            model="openai/gpt-oss-20b",
             messages=mensagens_api,
             tools=[{"type": "browser_search"}],
             temperature=0.6
