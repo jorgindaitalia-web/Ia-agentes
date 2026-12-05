@@ -201,6 +201,7 @@ def extrair_texto_arquivo(b64_data: str, nome: str) -> str:
 def limpar_texto(texto: str) -> str:
     texto = re.sub(r'【[^】]*】', '', texto)
     texto = re.sub(r'\[\d+\]', '', texto)
+    texto = re.sub(r'https?://\S+', '', texto)
     texto = texto.replace('**', '').replace('__', '').replace('###', '').replace('##', '').replace('`', '')
     texto = re.sub(r'\n{3,}', '\n\n', texto)
     return texto.strip()
@@ -220,7 +221,6 @@ async def gerar_voz_mp3(texto: str) -> Optional[str]:
         return f"data:audio/mp3;base64,{audio_b64}"
     except Exception:
         return None
-
 async def buscar_imagens_web(termo: str) -> Optional[str]:
     headers = {"User-Agent": "AgentesIA/1.0 (https://github.com)"}
     serper_key = os.environ.get("SERPER_API_KEY")
@@ -265,7 +265,31 @@ async def buscar_imagens_web(termo: str) -> Optional[str]:
         except Exception:
             continue
     return None
-    
+
+async def buscar_web_rapida(consulta: str) -> str:
+    serper_key = os.environ.get("SERPER_API_KEY")
+    if not serper_key:
+        return ""
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            r = await client.post(
+                "https://serper.dev",
+                headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"},
+                json={"q": consulta, "gl": "br", "hl": "pt-br", "num": 4}
+            )
+            dados = r.json()
+            trechos = []
+            if dados.get("answerBox", {}).get("snippet"):
+                trechos.append(dados["answerBox"]["snippet"])
+            for item in dados.get("organic", [])[:3]:
+                titulo = item.get("title", "")
+                snip = item.get("snippet", "")
+                if snip:
+                    trechos.append(f"{titulo}: {snip}")
+            return "\n".join(trechos)[:1500]
+    except Exception:
+        return ""
+
 async def gerar_imagem_segura(prompt_en: str):
     acc_id = os.environ.get("CF_ACCOUNT_ID")
     token = os.environ.get("CF_API_TOKEN")
@@ -284,7 +308,6 @@ async def gerar_imagem_segura(prompt_en: str):
             return None, f"Aviso Cloudflare: {str(dados.get('errors'))[:120]}"
     except Exception as e:
         return None, f"Erro Cloudflare: {str(e)[:120]}"
-
 async def finalizar_resposta(texto_bruto: str):
     busca = re.search(r'BUSCA_IMG:\s*(.+)', texto_bruto)
     gerar = re.search(r'GERAR_IMG:\s*(.+)', texto_bruto)
@@ -353,30 +376,6 @@ async def transcrever_audio(audio: UploadFile = File(...)):
     except Exception as erro:
         return {"texto": "", "erro": str(erro)}
 
-async def buscar_web_rapida(consulta: str) -> str:
-    serper_key = os.environ.get("SERPER_API_KEY")
-    if not serper_key:
-        return ""
-    try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            r = await client.post(
-                "https://serper.dev",
-                headers={"X-API-KEY": serper_key.strip(), "Content-Type": "application/json"},
-                json={"q": consulta, "gl": "br", "hl": "pt-br", "num": 4}
-            )
-            dados = r.json()
-            trechos = []
-            if dados.get("answerBox", {}).get("snippet"):
-                trechos.append(dados["answerBox"]["snippet"])
-            for item in dados.get("organic", [])[:3]:
-                titulo = item.get("title", "")
-                snip = item.get("snippet", "")
-                if snip:
-                    trechos.append(f"{titulo}: {snip}")
-            return "\n".join(trechos)[:1500]
-    except Exception:
-        return ""
-
 @app.post("/chat")
 async def conversar(dados: Mensagem):
     try:
@@ -391,9 +390,9 @@ async def conversar(dados: Mensagem):
                     f"{perfil} Hoje e {data_atual} (horario de Brasilia). "
                     "Voce tem acesso em tempo real a internet atraves dos resultados fornecidos. Nunca diga que seu conhecimento vai ate 2024. "
                     "Mantenha o contexto das mensagens anteriores da conversa. "
-                    "REGRAS DE FORMATACAO: NUNCA use asteriscos (**), hashtags (#), tabelas com barras (|) ou marcadores markdown. Responda em texto corrido natural e direto em portugues. "
+                    "REGRAS DE FORMATACAO: NUNCA use asteriscos (**), hashtags (#), tabelas com barras (|), links/URLs (http/imgur) ou marcadores markdown. Responda em texto corrido natural e direto em portugues. "
                     "REGRAS DE IMAGEM: "
-                    "1) Sempre que o usuario pedir uma imagem ou foto de algo que existe, NAO diga para ele buscar no Google. Responda mostrando a foto e adicione obrigatoriamente na ultima linha: BUSCA_IMG: apenas 2 a 4 palavras-chave exatas do produto (ex: BUSCA_IMG: TV 60 polegadas Samsung). "
+                    "1) Sempre que o usuario pedir uma imagem ou foto de algo que existe, NAO escreva links nem diga para buscar no Google. Escreva uma frase curta sobre o item e adicione obrigatoriamente na ultima linha: BUSCA_IMG: apenas 2 a 4 palavras-chave exatas (ex: BUSCA_IMG: Smart TV LG 60 polegadas). "
                     "2) SOMENTE se o usuario pedir explicitamente para criar, gerar, desenhar ou inventar uma arte/imagem nova, responda com: GERAR_IMG: descricao detalhada em ingles."
                 )
             }
